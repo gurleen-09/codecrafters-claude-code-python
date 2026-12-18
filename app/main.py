@@ -49,6 +49,29 @@ def main():
                 }
             }
         }
+
+        {
+            "type": "function",
+            "function": {
+                "name": "Write",
+                "description": "Write content to a file",
+                "parameters": {
+                    "type": "object",
+                    "required": ["file_path", "content"],
+                    "properties": {
+                        "file_path": {
+                            "type": "string",
+                            "description": "The path of the file to write to"
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": "The content to write to the file"
+                        }
+                    }
+                }
+            }
+        }
+
     ]
 
     while True:
@@ -76,11 +99,27 @@ def main():
             function_name = tool_call.function.name
             arguments = json.loads(tool_call.function.arguments)
 
+            
             if function_name == "Read":
                 file_path = arguments["file_path"]
                 result = Path(file_path).read_text()
+
+            elif function_name == "Write":
+                file_path = arguments["file_path"]
+                content = arguments["content"]
+
+                Path(file_path).parent.mkdir(
+                    parents=True,
+                    exist_ok=True
+                )
+
+                Path(file_path).write_text(content)
+
+                result = "File written successfully"
+
             else:
                 raise RuntimeError(f"Unknown tool: {function_name}")
+
 
             # Send tool result back to the LLM
             messages.append({
