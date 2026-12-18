@@ -1,7 +1,10 @@
 
+
 import argparse
 import os
 import sys
+import json
+from pathlib import Path
 
 from openai import OpenAI
 
@@ -44,11 +47,23 @@ def main():
         ]
     )
 
-    if not chat.choices or len(chat.choices) == 0:
+    if not chat.choices:
         raise RuntimeError("no choices in response")
 
-    print("Logs from your program will appear here!", file=sys.stderr)
-    print(chat.choices[0].message.content)
+    message = chat.choices[0].message
+
+    if message.tool_calls:
+        tool_call = message.tool_calls[0]
+
+        function_name = tool_call.function.name
+        arguments = json.loads(tool_call.function.arguments)
+
+        if function_name == "Read":
+            file_path = arguments["file_path"]
+            content = Path(file_path).read_text()
+            print(content)
+    else:
+        print(message.content)
 
 
 if __name__ == "__main__":
