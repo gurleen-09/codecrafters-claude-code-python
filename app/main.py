@@ -20,6 +20,153 @@ MODEL = os.getenv(
 )
 
 
+def get_skill_metadata(skill_path):
+    content = skill_path.read_text()
+    sections = content.split("---", 2)
+
+    if len(sections) < 3:
+        return None
+
+    frontmatter = sections[1]
+
+    name_match = re.search(
+        r"^name:\s*(.*?)\s*$",
+        frontmatter,
+        re.MULTILINE
+    )
+
+    description_match = re.search(
+        r"^description:\s*(.*?)\s*$",
+        frontmatter,
+        re.MULTILINE
+    )
+
+    name = name_match.group(1) if name_match else skill_path.parent.name
+    description = (
+        description_match.group(1)
+        if description_match else ""
+    )
+
+    return name, description
+
+
+def substitute_arguments(body, arguments):
+    argument_list = arguments.split()
+
+    # Replace $ARGUMENTS[0], $ARGUMENTS[1], etc.
+    def replace_argument_index(match):
+        index = int(match.group(1))
+        if index < len(argument_list):
+            return argument_list[index]
+        return ""
+
+    body = re.sub(
+        r"\$ARGUMENTS\[(\d+)\]",
+        replace_argument_index,
+        body
+    )
+
+    # Replace $0, $1, $2, etc.
+    def replace_short_index(match):
+        index = int(match.group(1))
+        if index < len(argument_list):
+            return argument_list[index]
+        return ""
+
+    body = re.sub(
+        r"\$(\d+)",
+        replace_short_index,
+        body
+    )
+
+    # Replace $ARGUMENTS
+    body = body.replace("$ARGUMENTS", arguments)
+
+    return body
+
+
+def load_skills(prompt):
+    skills_directory = Path(".claude") / "skills"
+
+    # Collect metadata for all available skills
+    available_skills = []
+
+    if skills_directory.exists():
+        for skill_file in sorted(skills_directory.glob("*/SKILL.md")):
+            metadata = get_skill_metadata(skill_file)
+
+            if metadata:
+                available_skills.append(metadata)
+
+    # Parse consecutive skill names at the start of the prompt
+    tokens = prompt.split()
+
+    invoked_skills = []
+    index = 0
+
+    while index < len(tokens):
+        token = tokens[index]
+
+        if not token.startswith("/"):
+            break
+
+        skill_name = token[1:]
+
+        skill_path = (
+            skills_directory
+            / skill_name
+            / "SKILL.md"
+        )
+
+        if not skill_path.is_file():
+            break
+
+        invoked_skills.append(skill_path)
+        index += 1
+
+    # No skill was invoked: use the original prompt
+    if not invoked_skills:
+        return [{"role": "user", "content": prompt}]
+
+    # Everything after the skill names becomes shared arguments
+    arguments = " ".join(tokens[index:])
+
+    # Build system message containing skill names and descriptions
+    system_content = "You have access to the following skills:\n"
+
+    for name, description in available_skills:
+        system_content += f"\n- {name}: {description}"
+
+    messages = [
+        {
+            "role": "system",
+            "content": system_content
+        }
+    ]
+
+    # Load only the invoked skill bodies
+    for skill_path in invoked_skills:
+        skill_content = skill_path.read_text()
+        sections = skill_content.split("---", 2)
+
+        if len(sections) < 3:
+            continue
+
+        skill_body = sections[2].strip()
+
+        skill_body = substitute_arguments(
+            skill_body,
+            arguments
+        )
+
+        messages.append({
+            "role": "user",
+            "content": skill_body
+        })
+
+    return messages
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("-p", required=True)
@@ -33,68 +180,8 @@ def main():
         base_url=BASE_URL
     )
 
-    # Skill invocation and argument substitution
-    prompt = args.p
-
-    if prompt.startswith("/"):
-        parts = prompt[1:].split(maxsplit=1)
-
-        skill_name = parts[0]
-        skill_arguments = parts[1] if len(parts) > 1 else ""
-
-        skill_args_list = skill_arguments.split()
-
-        skill_path = (
-            Path(".claude")
-            / "skills"
-            / skill_name
-            / "SKILL.md"
-        )
-
-        skill_content = skill_path.read_text()
-
-        sections = skill_content.split("---", 2)
-        skill_body = sections[2].strip()
-
-        # Replace positional placeholders first
-        for i, value in enumerate(skill_args_list):
-            skill_body = skill_body.replace(
-                f"$ARGUMENTS[{i}]",
-                value
-            )
-
-        # Replace missing positional placeholders
-        skill_body = re.sub(
-            r"\$ARGUMENTS\[\d+\]",
-            "",
-            skill_body
-        )
-
-        # Replace $0, $1, etc.
-        for i, value in enumerate(skill_args_list):
-            skill_body = skill_body.replace(
-                f"${i}",
-                value
-            )
-
-        # Replace missing positional placeholders
-        skill_body = re.sub(
-            r"\$\d+",
-            "",
-            skill_body
-        )
-
-        # Replace full arguments string last
-        skill_body = skill_body.replace(
-            "$ARGUMENTS",
-            skill_arguments
-        )
-
-        prompt = skill_body
-
-    messages = [
-        {"role": "user", "content": prompt}
-    ]
+    # Load skills and build messages
+    messages = load_skills(args.p)
 
     tools = [
         {
