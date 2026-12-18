@@ -16,7 +16,7 @@ MODEL = os.getenv("OPENROUTER_MODEL", default="anthropic/claude-haiku-4.5")
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("-p", required=True)
-    args = p.parse_args()
+args = p.parse_args()
 
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set. CodeCrafters sets it when you run `codecrafters test` or `codecrafters submit`. To run your program directly, set it to your own OpenRouter key.")
