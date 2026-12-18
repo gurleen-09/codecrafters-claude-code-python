@@ -1,12 +1,13 @@
 
+
 import argparse
 import os
 import json
+import re
 import subprocess
 from pathlib import Path
 
 from openai import OpenAI
-
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv(
@@ -19,49 +20,10 @@ MODEL = os.getenv(
 )
 
 
-def load_skills():
-    skills_dir = Path(".claude/skills")
-    skills = {}
-
-    if not skills_dir.exists():
-        return skills
-
-    for skill_file in skills_dir.glob("*/SKILL.md"):
-        content = skill_file.read_text(encoding="utf-8")
-
-        parts = content.split("---", 2)
-
-        if len(parts) < 3:
-            continue
-
-        frontmatter = parts[1]
-        body = parts[2].strip()
-
-        name = skill_file.parent.name
-        description = ""
-
-        for line in frontmatter.splitlines():
-            if line.startswith("name:"):
-                name = line.split(":", 1)[1].strip().strip("'\"")
-
-            elif line.startswith("description:"):
-                description = (
-                    line.split(":", 1)[1].strip().strip("'\"")
-                )
-
-        skills[skill_file.parent.name] = {
-            "name": name,
-            "description": description,
-            "body": body
-        }
-
-    return skills
-
-
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-p", required=True)
-    args = parser.parse_args()
+    p = argparse.ArgumentParser()
+    p.add_argument("-p", required=True)
+    args = p.parse_args()
 
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set.")
@@ -71,38 +33,68 @@ def main():
         base_url=BASE_URL
     )
 
-    skills = load_skills()
-
-    messages = []
-
-    # Tell the model about all available skills.
-    if skills:
-        skill_description = "\n".join(
-            f"- {skill['name']}: {skill['description']}"
-            for skill in skills.values()
-        )
-
-        messages.append({
-            "role": "system",
-            "content": (
-                "You have access to the following skills:\n\n"
-                + skill_description
-            )
-        })
-
-    # Check whether the user's prompt invokes a skill.
+    # Skill invocation and argument substitution
     prompt = args.p
 
     if prompt.startswith("/"):
-        command = prompt.split(maxsplit=1)[0][1:]
+        parts = prompt[1:].split(maxsplit=1)
 
-        if command in skills:
-            prompt = skills[command]["body"]
+        skill_name = parts[0]
+        skill_arguments = parts[1] if len(parts) > 1 else ""
 
-    messages.append({
-        "role": "user",
-        "content": prompt
-    })
+        skill_args_list = skill_arguments.split()
+
+        skill_path = (
+            Path(".claude")
+            / "skills"
+            / skill_name
+            / "SKILL.md"
+        )
+
+        skill_content = skill_path.read_text()
+
+        sections = skill_content.split("---", 2)
+        skill_body = sections[2].strip()
+
+        # Replace positional placeholders first
+        for i, value in enumerate(skill_args_list):
+            skill_body = skill_body.replace(
+                f"$ARGUMENTS[{i}]",
+                value
+            )
+
+        # Replace missing positional placeholders
+        skill_body = re.sub(
+            r"\$ARGUMENTS\[\d+\]",
+            "",
+            skill_body
+        )
+
+        # Replace $0, $1, etc.
+        for i, value in enumerate(skill_args_list):
+            skill_body = skill_body.replace(
+                f"${i}",
+                value
+            )
+
+        # Replace missing positional placeholders
+        skill_body = re.sub(
+            r"\$\d+",
+            "",
+            skill_body
+        )
+
+        # Replace full arguments string last
+        skill_body = skill_body.replace(
+            "$ARGUMENTS",
+            skill_arguments
+        )
+
+        prompt = skill_body
+
+    messages = [
+        {"role": "user", "content": prompt}
+    ]
 
     tools = [
         {
@@ -184,6 +176,7 @@ def main():
 
         for tool_call in message.tool_calls:
             function_name = tool_call.function.name
+
             arguments = json.loads(
                 tool_call.function.arguments
             )
