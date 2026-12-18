@@ -7,6 +7,7 @@ from pathlib import Path
 
 from openai import OpenAI
 
+
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv(
     "OPENROUTER_BASE_URL",
@@ -18,10 +19,49 @@ MODEL = os.getenv(
 )
 
 
+def load_skills():
+    skills_dir = Path(".claude/skills")
+    skills = {}
+
+    if not skills_dir.exists():
+        return skills
+
+    for skill_file in skills_dir.glob("*/SKILL.md"):
+        content = skill_file.read_text(encoding="utf-8")
+
+        parts = content.split("---", 2)
+
+        if len(parts) < 3:
+            continue
+
+        frontmatter = parts[1]
+        body = parts[2].strip()
+
+        name = skill_file.parent.name
+        description = ""
+
+        for line in frontmatter.splitlines():
+            if line.startswith("name:"):
+                name = line.split(":", 1)[1].strip().strip("'\"")
+
+            elif line.startswith("description:"):
+                description = (
+                    line.split(":", 1)[1].strip().strip("'\"")
+                )
+
+        skills[skill_file.parent.name] = {
+            "name": name,
+            "description": description,
+            "body": body
+        }
+
+    return skills
+
+
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("-p", required=True)
-    args = p.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-p", required=True)
+    args = parser.parse_args()
 
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set.")
@@ -31,9 +71,38 @@ def main():
         base_url=BASE_URL
     )
 
-    messages = [
-        {"role": "user", "content": args.p}
-    ]
+    skills = load_skills()
+
+    messages = []
+
+    # Tell the model about all available skills.
+    if skills:
+        skill_description = "\n".join(
+            f"- {skill['name']}: {skill['description']}"
+            for skill in skills.values()
+        )
+
+        messages.append({
+            "role": "system",
+            "content": (
+                "You have access to the following skills:\n\n"
+                + skill_description
+            )
+        })
+
+    # Check whether the user's prompt invokes a skill.
+    prompt = args.p
+
+    if prompt.startswith("/"):
+        command = prompt.split(maxsplit=1)[0][1:]
+
+        if command in skills:
+            prompt = skills[command]["body"]
+
+    messages.append({
+        "role": "user",
+        "content": prompt
+    })
 
     tools = [
         {
