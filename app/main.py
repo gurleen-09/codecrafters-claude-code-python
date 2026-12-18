@@ -1,5 +1,4 @@
 
-
 import argparse
 import os
 import json
@@ -41,10 +40,16 @@ def get_skill_metadata(skill_path):
         re.MULTILINE
     )
 
-    name = name_match.group(1) if name_match else skill_path.parent.name
+    name = (
+        name_match.group(1)
+        if name_match
+        else skill_path.parent.name
+    )
+
     description = (
         description_match.group(1)
-        if description_match else ""
+        if description_match
+        else ""
     )
 
     return name, description
@@ -53,7 +58,6 @@ def get_skill_metadata(skill_path):
 def substitute_arguments(body, arguments):
     argument_list = arguments.split()
 
-    # Replace $ARGUMENTS[0], $ARGUMENTS[1], etc.
     def replace_argument_index(match):
         index = int(match.group(1))
         if index < len(argument_list):
@@ -66,7 +70,6 @@ def substitute_arguments(body, arguments):
         body
     )
 
-    # Replace $0, $1, $2, etc.
     def replace_short_index(match):
         index = int(match.group(1))
         if index < len(argument_list):
@@ -79,7 +82,6 @@ def substitute_arguments(body, arguments):
         body
     )
 
-    # Replace $ARGUMENTS
     body = body.replace("$ARGUMENTS", arguments)
 
     return body
@@ -88,17 +90,17 @@ def substitute_arguments(body, arguments):
 def load_skills(prompt):
     skills_directory = Path(".claude") / "skills"
 
-    # Collect metadata for all available skills
     available_skills = []
 
     if skills_directory.exists():
-        for skill_file in sorted(skills_directory.glob("*/SKILL.md")):
+        for skill_file in sorted(
+            skills_directory.glob("*/SKILL.md")
+        ):
             metadata = get_skill_metadata(skill_file)
 
             if metadata:
                 available_skills.append(metadata)
 
-    # Parse consecutive skill names at the start of the prompt
     tokens = prompt.split()
 
     invoked_skills = []
@@ -121,21 +123,27 @@ def load_skills(prompt):
         if not skill_path.is_file():
             break
 
-        invoked_skills.append(skill_path)
+        invoked_skills.append(
+            (skill_name, skill_path)
+        )
+
         index += 1
 
-    # No skill was invoked: use the original prompt
     if not invoked_skills:
-        return [{"role": "user", "content": prompt}]
+        return [
+            {"role": "user", "content": prompt}
+        ]
 
-    # Everything after the skill names becomes shared arguments
     arguments = " ".join(tokens[index:])
 
-    # Build system message containing skill names and descriptions
-    system_content = "You have access to the following skills:\n"
+    system_content = (
+        "You have access to the following skills:\n"
+    )
 
     for name, description in available_skills:
-        system_content += f"\n- {name}: {description}"
+        system_content += (
+            f"\n- {name}: {description}"
+        )
 
     messages = [
         {
@@ -144,8 +152,7 @@ def load_skills(prompt):
         }
     ]
 
-    # Load only the invoked skill bodies
-    for skill_path in invoked_skills:
+    for skill_name, skill_path in invoked_skills:
         skill_content = skill_path.read_text()
         sections = skill_content.split("---", 2)
 
@@ -159,9 +166,19 @@ def load_skills(prompt):
             arguments
         )
 
+        skill_folder = skill_path.parent.as_posix()
+
+        skill_message = (
+            f"Skill: {skill_name} "
+            f"(located at {skill_folder})\n"
+            "Paths in the instructions below are "
+            "relative to that folder.\n\n"
+            f"{skill_body}"
+        )
+
         messages.append({
             "role": "user",
-            "content": skill_body
+            "content": skill_message
         })
 
     return messages
@@ -173,14 +190,15 @@ def main():
     args = p.parse_args()
 
     if not API_KEY:
-        raise RuntimeError("OPENROUTER_API_KEY is not set.")
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is not set."
+        )
 
     client = OpenAI(
         api_key=API_KEY,
         base_url=BASE_URL
     )
 
-    # Load skills and build messages
     messages = load_skills(args.p)
 
     tools = [
@@ -249,7 +267,9 @@ def main():
         )
 
         if not chat.choices:
-            raise RuntimeError("No choices in response")
+            raise RuntimeError(
+                "No choices in response"
+            )
 
         message = chat.choices[0].message
 
@@ -295,7 +315,9 @@ def main():
                     text=True
                 )
 
-                result = process.stdout + process.stderr
+                result = (
+                    process.stdout + process.stderr
+                )
 
                 if process.returncode != 0:
                     result += (
