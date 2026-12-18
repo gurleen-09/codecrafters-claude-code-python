@@ -2,6 +2,7 @@
 import argparse
 import os
 import json
+import subprocess
 from pathlib import Path
 
 from openai import OpenAI
@@ -25,13 +26,15 @@ def main():
     if not API_KEY:
         raise RuntimeError("OPENROUTER_API_KEY is not set.")
 
-    client = OpenAI(api_key=API_KEY, base_url=BASE_URL)
+    client = OpenAI(
+        api_key=API_KEY,
+        base_url=BASE_URL
+    )
 
     messages = [
         {"role": "user", "content": args.p}
     ]
 
-    
     tools = [
         {
             "type": "function",
@@ -70,9 +73,25 @@ def main():
                     }
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "Bash",
+                "description": "Execute a shell command",
+                "parameters": {
+                    "type": "object",
+                    "required": ["command"],
+                    "properties": {
+                        "command": {
+                            "type": "string",
+                            "description": "The command to execute"
+                        }
+                    }
+                }
+            }
         }
     ]
-
 
     while True:
         chat = client.chat.completions.create(
@@ -86,20 +105,20 @@ def main():
 
         message = chat.choices[0].message
 
-        # Add assistant response to conversation history
-        messages.append(message.model_dump(exclude_none=True))
+        messages.append(
+            message.model_dump(exclude_none=True)
+        )
 
-        # If no tool calls, print final answer and exit
         if not message.tool_calls:
             print(message.content or "")
             break
 
-        # Execute every requested tool
         for tool_call in message.tool_calls:
             function_name = tool_call.function.name
-            arguments = json.loads(tool_call.function.arguments)
+            arguments = json.loads(
+                tool_call.function.arguments
+            )
 
-            
             if function_name == "Read":
                 file_path = arguments["file_path"]
                 result = Path(file_path).read_text()
@@ -117,11 +136,29 @@ def main():
 
                 result = "File written successfully"
 
+            elif function_name == "Bash":
+                command = arguments["command"]
+
+                process = subprocess.run(
+                    command,
+                    shell=True,
+                    capture_output=True,
+                    text=True
+                )
+
+                result = process.stdout + process.stderr
+
+                if process.returncode != 0:
+                    result += (
+                        f"\nCommand exited with code "
+                        f"{process.returncode}"
+                    )
+
             else:
-                raise RuntimeError(f"Unknown tool: {function_name}")
+                raise RuntimeError(
+                    f"Unknown tool: {function_name}"
+                )
 
-
-            # Send tool result back to the LLM
             messages.append({
                 "role": "tool",
                 "tool_call_id": tool_call.id,
