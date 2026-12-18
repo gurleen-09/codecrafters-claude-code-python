@@ -31,6 +31,7 @@ def main():
         {"role": "user", "content": args.p}
     ]
 
+    
     tools = [
         {
             "type": "function",
@@ -48,8 +49,7 @@ def main():
                     "required": ["file_path"]
                 }
             }
-        }
-
+        },
         {
             "type": "function",
             "function": {
@@ -71,8 +71,8 @@ def main():
                 }
             }
         }
-
     ]
+
 
     while True:
         chat = client.chat.completions.create(
