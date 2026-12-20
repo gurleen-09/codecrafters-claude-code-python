@@ -289,8 +289,12 @@ def main():
             )
 
             if function_name == "Read":
-                file_path = arguments["file_path"]
-                result = Path(file_path).read_text()
+                file_path = Path(arguments["file_path"])
+
+                if file_path.is_dir():
+                    file_path = file_path / "SKILL.md"
+
+                result = file_path.read_text()
 
             elif function_name == "Write":
                 file_path = arguments["file_path"]
