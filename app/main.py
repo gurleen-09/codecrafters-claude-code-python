@@ -58,7 +58,7 @@ def get_skill_metadata(skill_path):
 def substitute_arguments(body, arguments):
     argument_list = arguments.split()
 
-    def replace_argument_index(match):
+    def replace_index(match):
         index = int(match.group(1))
         if index < len(argument_list):
             return argument_list[index]
@@ -66,19 +66,13 @@ def substitute_arguments(body, arguments):
 
     body = re.sub(
         r"\$ARGUMENTS\[(\d+)\]",
-        replace_argument_index,
+        replace_index,
         body
     )
 
-    def replace_short_index(match):
-        index = int(match.group(1))
-        if index < len(argument_list):
-            return argument_list[index]
-        return ""
-
     body = re.sub(
         r"\$(\d+)",
-        replace_short_index,
+        replace_index,
         body
     )
 
@@ -101,11 +95,27 @@ def load_skills(prompt):
             if metadata:
                 available_skills.append(metadata)
 
+    # Always advertise all available skills.
+    system_content = (
+        "You have access to the following skills:\n"
+    )
+
+    for name, description in available_skills:
+        system_content += f"\n- {name}: {description}"
+
+    messages = [
+        {
+            "role": "system",
+            "content": system_content
+        }
+    ]
+
     tokens = prompt.split()
 
     invoked_skills = []
     index = 0
 
+    # Load consecutive skill names at the beginning of the prompt.
     while index < len(tokens):
         token = tokens[index]
 
@@ -129,28 +139,16 @@ def load_skills(prompt):
 
         index += 1
 
+    # If no skill was invoked, send the original prompt.
     if not invoked_skills:
-        return [
-            {"role": "user", "content": prompt}
-        ]
+        messages.append({
+            "role": "user",
+            "content": prompt
+        })
+        return messages
 
+    # Remaining tokens are shared arguments for every skill.
     arguments = " ".join(tokens[index:])
-
-    system_content = (
-        "You have access to the following skills:\n"
-    )
-
-    for name, description in available_skills:
-        system_content += (
-            f"\n- {name}: {description}"
-        )
-
-    messages = [
-        {
-            "role": "system",
-            "content": system_content
-        }
-    ]
 
     for skill_name, skill_path in invoked_skills:
         skill_content = skill_path.read_text()
@@ -185,9 +183,9 @@ def load_skills(prompt):
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("-p", required=True)
-    args = p.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-p", required=True)
+    args = parser.parse_args()
 
     if not API_KEY:
         raise RuntimeError(
