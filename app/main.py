@@ -40,6 +40,12 @@ def get_skill_metadata(skill_path):
         re.MULTILINE
     )
 
+    context_match = re.search(
+        r"^context:\s*(.*?)\s*$",
+        frontmatter,
+        re.MULTILINE
+    )
+
     name = (
         name_match.group(1)
         if name_match
@@ -52,7 +58,18 @@ def get_skill_metadata(skill_path):
         else ""
     )
 
-    return name, description
+    context = (
+        context_match.group(1).strip()
+        if context_match
+        else ""
+    )
+
+    return {
+        "name": name,
+        "description": description,
+        "context": context,
+        "path": skill_path
+    }
 
 
 def substitute_arguments(body, arguments):
@@ -97,23 +114,14 @@ def discover_skills():
     for skill_file in sorted(
         skills_directory.glob("*/SKILL.md")
     ):
-        metadata = get_skill_metadata(skill_file)
+        skill_info = get_skill_metadata(skill_file)
 
-        if not metadata:
+        if not skill_info:
             continue
 
-        name, description = metadata
+        skills[skill_info["name"]] = skill_info
 
-        skill_info = {
-            "name": name,
-            "description": description,
-            "path": skill_file
-        }
-
-        # Look up by the name in frontmatter.
-        skills[name] = skill_info
-
-        # Also support lookup by directory name.
+        # Also allow lookup by directory name.
         skills[skill_file.parent.name] = skill_info
 
     return skills
@@ -130,12 +138,10 @@ def get_skill_body(skill_info, arguments=""):
 
     body = sections[2].strip()
 
-    body = substitute_arguments(
+    return substitute_arguments(
         body,
         arguments
     )
-
-    return body
 
 
 def load_skills(prompt, available_skills):
@@ -144,7 +150,7 @@ def load_skills(prompt, available_skills):
     invoked_skills = []
     index = 0
 
-    # Handle manually invoked skills such as /apple /grape.
+    # Handle manually invoked skills.
     while index < len(tokens):
         token = tokens[index]
 
@@ -166,14 +172,15 @@ def load_skills(prompt, available_skills):
         "You have access to the following skills:\n"
     )
 
-    for name, skill_info in available_skills.items():
-        # Avoid duplicate entries when directory name
-        # and frontmatter name are the same.
-        if name != skill_info["name"]:
-            continue
+    # Avoid duplicate skills in the catalog.
+    unique_skills = {}
 
+    for skill_info in available_skills.values():
+        unique_skills[skill_info["name"]] = skill_info
+
+    for skill_name, skill_info in unique_skills.items():
         system_content += (
-            f"\n- {skill_info['name']}: "
+            f"\n- {skill_name}: "
             f"{skill_info['description']}"
         )
 
@@ -198,7 +205,6 @@ def load_skills(prompt, available_skills):
 
         return messages
 
-    # Remaining text is shared arguments.
     arguments = " ".join(tokens[index:])
 
     for skill_info in invoked_skills:
@@ -208,6 +214,7 @@ def load_skills(prompt, available_skills):
         )
 
         skill_name = skill_info["name"]
+
         skill_folder = (
             skill_info["path"].parent.as_posix()
         )
@@ -228,29 +235,8 @@ def load_skills(prompt, available_skills):
     return messages
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-p", required=True)
-    args = parser.parse_args()
-
-    if not API_KEY:
-        raise RuntimeError(
-            "OPENROUTER_API_KEY is not set."
-        )
-
-    client = OpenAI(
-        api_key=API_KEY,
-        base_url=BASE_URL
-    )
-
-    available_skills = discover_skills()
-
-    messages = load_skills(
-        args.p,
-        available_skills
-    )
-
-    tools = [
+def create_tools():
+    return [
         {
             "type": "function",
             "function": {
@@ -329,6 +315,8 @@ def main():
         }
     ]
 
+
+def run_agent(client, messages, tools, available_skills):
     while True:
         chat = client.chat.completions.create(
             model=MODEL,
@@ -348,8 +336,7 @@ def main():
         )
 
         if not message.tool_calls:
-            print(message.content or "")
-            break
+            return message.content or ""
 
         for tool_call in message.tool_calls:
             function_name = tool_call.function.name
@@ -411,6 +398,7 @@ def main():
 
             elif function_name == "Skill":
                 skill_name = tool_arguments["name"]
+
                 skill_args = tool_arguments.get(
                     "args",
                     ""
@@ -424,23 +412,48 @@ def main():
                     result = (
                         f"Error: Skill '{skill_name}' not found."
                     )
+
                 else:
                     skill_body = get_skill_body(
                         skill_info,
                         skill_args
                     )
 
-                    skill_folder = (
-                        skill_info["path"].parent.as_posix()
-                    )
+                    if skill_info["context"] == "fork":
+                        # Start a completely separate conversation.
+                        # Only the skill body is sent to the subagent.
+                        subagent_messages = [
+                            {
+                                "role": "user",
+                                "content": skill_body
+                            }
+                        ]
 
-                    result = (
-                        f"Skill: {skill_info['name']} "
-                        f"(located at {skill_folder})\n"
-                        "Paths in the instructions below are "
-                        "relative to that folder.\n\n"
-                        f"{skill_body}"
-                    )
+                        subagent_answer = run_agent(
+                            client,
+                            subagent_messages,
+                            tools,
+                            available_skills
+                        )
+
+                        result = (
+                            f"Skill {skill_name} ran in a "
+                            f"separate context and returned: "
+                            f"{subagent_answer}"
+                        )
+
+                    else:
+                        skill_folder = (
+                            skill_info["path"].parent.as_posix()
+                        )
+
+                        result = (
+                            f"Skill: {skill_name} "
+                            f"(located at {skill_folder})\n"
+                            "Paths in the instructions below are "
+                            "relative to that folder.\n\n"
+                            f"{skill_body}"
+                        )
 
             else:
                 raise RuntimeError(
@@ -452,6 +465,40 @@ def main():
                 "tool_call_id": tool_call.id,
                 "content": result
             })
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-p", required=True)
+    args = parser.parse_args()
+
+    if not API_KEY:
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is not set."
+        )
+
+    client = OpenAI(
+        api_key=API_KEY,
+        base_url=BASE_URL
+    )
+
+    available_skills = discover_skills()
+
+    messages = load_skills(
+        args.p,
+        available_skills
+    )
+
+    tools = create_tools()
+
+    answer = run_agent(
+        client,
+        messages,
+        tools,
+        available_skills
+    )
+
+    print(answer)
 
 
 if __name__ == "__main__":
