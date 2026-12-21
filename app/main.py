@@ -86,43 +86,65 @@ def substitute_arguments(body, arguments):
     return body
 
 
-def load_skills(prompt):
+def discover_skills():
     skills_directory = Path(".claude") / "skills"
 
-    available_skills = []
+    skills = {}
 
-    if skills_directory.exists():
-        for skill_file in sorted(
-            skills_directory.glob("*/SKILL.md")
-        ):
-            metadata = get_skill_metadata(skill_file)
+    if not skills_directory.exists():
+        return skills
 
-            if metadata:
-                available_skills.append(metadata)
+    for skill_file in sorted(
+        skills_directory.glob("*/SKILL.md")
+    ):
+        metadata = get_skill_metadata(skill_file)
 
-    # Advertise all available skills.
-    system_content = (
-        "You have access to the following skills:\n"
+        if not metadata:
+            continue
+
+        name, description = metadata
+
+        skill_info = {
+            "name": name,
+            "description": description,
+            "path": skill_file
+        }
+
+        # Look up by the name in frontmatter.
+        skills[name] = skill_info
+
+        # Also support lookup by directory name.
+        skills[skill_file.parent.name] = skill_info
+
+    return skills
+
+
+def get_skill_body(skill_info, arguments=""):
+    skill_path = skill_info["path"]
+
+    content = skill_path.read_text()
+    sections = content.split("---", 2)
+
+    if len(sections) < 3:
+        return ""
+
+    body = sections[2].strip()
+
+    body = substitute_arguments(
+        body,
+        arguments
     )
 
-    for name, description in available_skills:
-        system_content += (
-            f"\n- {name}: {description}"
-        )
+    return body
 
-    messages = [
-        {
-            "role": "system",
-            "content": system_content
-        }
-    ]
 
+def load_skills(prompt, available_skills):
     tokens = prompt.split()
 
     invoked_skills = []
     index = 0
 
-    # Find consecutive skill names at the beginning.
+    # Handle manually invoked skills such as /apple /grape.
     while index < len(tokens):
         token = tokens[index]
 
@@ -131,22 +153,43 @@ def load_skills(prompt):
 
         skill_name = token[1:]
 
-        skill_path = (
-            skills_directory
-            / skill_name
-            / "SKILL.md"
-        )
-
-        if not skill_path.is_file():
+        if skill_name not in available_skills:
             break
 
         invoked_skills.append(
-            (skill_name, skill_path)
+            available_skills[skill_name]
         )
 
         index += 1
 
-    # No skill invoked: send the original prompt.
+    system_content = (
+        "You have access to the following skills:\n"
+    )
+
+    for name, skill_info in available_skills.items():
+        # Avoid duplicate entries when directory name
+        # and frontmatter name are the same.
+        if name != skill_info["name"]:
+            continue
+
+        system_content += (
+            f"\n- {skill_info['name']}: "
+            f"{skill_info['description']}"
+        )
+
+    system_content += (
+        "\n\nIf a skill matches the user's request, "
+        "call the Skill tool with its name "
+        "and follow the instructions it returns."
+    )
+
+    messages = [
+        {
+            "role": "system",
+            "content": system_content
+        }
+    ]
+
     if not invoked_skills:
         messages.append({
             "role": "user",
@@ -155,33 +198,25 @@ def load_skills(prompt):
 
         return messages
 
-    # Shared arguments for all invoked skills.
+    # Remaining text is shared arguments.
     arguments = " ".join(tokens[index:])
 
-    for skill_name, skill_path in invoked_skills:
-        skill_content = skill_path.read_text()
-        sections = skill_content.split("---", 2)
-
-        if len(sections) < 3:
-            continue
-
-        skill_body = sections[2].strip()
-
-        skill_body = substitute_arguments(
-            skill_body,
+    for skill_info in invoked_skills:
+        skill_body = get_skill_body(
+            skill_info,
             arguments
         )
 
-        skill_folder = skill_path.parent.as_posix()
+        skill_name = skill_info["name"]
+        skill_folder = (
+            skill_info["path"].parent.as_posix()
+        )
 
         skill_message = (
             f"Skill: {skill_name} "
             f"(located at {skill_folder})\n"
             "Paths in the instructions below are "
-            "relative to that folder.\n"
-            "Follow the skill instructions directly. "
-            "Do not look for README.md or other files "
-            "unless the instructions explicitly require them.\n\n"
+            "relative to that folder.\n\n"
             f"{skill_body}"
         )
 
@@ -208,7 +243,12 @@ def main():
         base_url=BASE_URL
     )
 
-    messages = load_skills(args.p)
+    available_skills = discover_skills()
+
+    messages = load_skills(
+        args.p,
+        available_skills
+    )
 
     tools = [
         {
@@ -261,6 +301,27 @@ def main():
                         "command": {
                             "type": "string",
                             "description": "The command to execute"
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "Skill",
+                "description": "Load a skill's instructions into the conversation",
+                "parameters": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {
+                        "name": {
+                            "type": "string",
+                            "description": "The name of the skill to use"
+                        },
+                        "args": {
+                            "type": "string",
+                            "description": "Optional arguments for the skill"
                         }
                     }
                 }
@@ -346,6 +407,39 @@ def main():
                     result += (
                         f"\nCommand exited with code "
                         f"{process.returncode}"
+                    )
+
+            elif function_name == "Skill":
+                skill_name = tool_arguments["name"]
+                skill_args = tool_arguments.get(
+                    "args",
+                    ""
+                )
+
+                skill_info = available_skills.get(
+                    skill_name
+                )
+
+                if skill_info is None:
+                    result = (
+                        f"Error: Skill '{skill_name}' not found."
+                    )
+                else:
+                    skill_body = get_skill_body(
+                        skill_info,
+                        skill_args
+                    )
+
+                    skill_folder = (
+                        skill_info["path"].parent.as_posix()
+                    )
+
+                    result = (
+                        f"Skill: {skill_info['name']} "
+                        f"(located at {skill_folder})\n"
+                        "Paths in the instructions below are "
+                        "relative to that folder.\n\n"
+                        f"{skill_body}"
                     )
 
             else:
