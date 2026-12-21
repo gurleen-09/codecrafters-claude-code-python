@@ -60,8 +60,10 @@ def substitute_arguments(body, arguments):
 
     def replace_index(match):
         index = int(match.group(1))
+
         if index < len(argument_list):
             return argument_list[index]
+
         return ""
 
     body = re.sub(
@@ -76,7 +78,10 @@ def substitute_arguments(body, arguments):
         body
     )
 
-    body = body.replace("$ARGUMENTS", arguments)
+    body = body.replace(
+        "$ARGUMENTS",
+        arguments
+    )
 
     return body
 
@@ -95,13 +100,15 @@ def load_skills(prompt):
             if metadata:
                 available_skills.append(metadata)
 
-    # Always advertise all available skills.
+    # Advertise all available skills.
     system_content = (
         "You have access to the following skills:\n"
     )
 
     for name, description in available_skills:
-        system_content += f"\n- {name}: {description}"
+        system_content += (
+            f"\n- {name}: {description}"
+        )
 
     messages = [
         {
@@ -115,7 +122,7 @@ def load_skills(prompt):
     invoked_skills = []
     index = 0
 
-    # Load consecutive skill names at the beginning of the prompt.
+    # Find consecutive skill names at the beginning.
     while index < len(tokens):
         token = tokens[index]
 
@@ -139,15 +146,16 @@ def load_skills(prompt):
 
         index += 1
 
-    # If no skill was invoked, send the original prompt.
+    # No skill invoked: send the original prompt.
     if not invoked_skills:
         messages.append({
             "role": "user",
             "content": prompt
         })
+
         return messages
 
-    # Remaining tokens are shared arguments for every skill.
+    # Shared arguments for all invoked skills.
     arguments = " ".join(tokens[index:])
 
     for skill_name, skill_path in invoked_skills:
@@ -170,7 +178,10 @@ def load_skills(prompt):
             f"Skill: {skill_name} "
             f"(located at {skill_folder})\n"
             "Paths in the instructions below are "
-            "relative to that folder.\n\n"
+            "relative to that folder.\n"
+            "Follow the skill instructions directly. "
+            "Do not look for README.md or other files "
+            "unless the instructions explicitly require them.\n\n"
             f"{skill_body}"
         )
 
@@ -282,33 +293,43 @@ def main():
         for tool_call in message.tool_calls:
             function_name = tool_call.function.name
 
-            arguments = json.loads(
+            tool_arguments = json.loads(
                 tool_call.function.arguments
             )
 
             if function_name == "Read":
-                file_path = Path(arguments["file_path"])
+                file_path = Path(
+                    tool_arguments["file_path"]
+                )
 
                 if file_path.is_dir():
                     file_path = file_path / "SKILL.md"
 
-                result = file_path.read_text()
+                if file_path.is_file():
+                    result = file_path.read_text()
+                else:
+                    result = (
+                        f"Error: File not found: {file_path}"
+                    )
 
             elif function_name == "Write":
-                file_path = arguments["file_path"]
-                content = arguments["content"]
+                file_path = Path(
+                    tool_arguments["file_path"]
+                )
 
-                Path(file_path).parent.mkdir(
+                content = tool_arguments["content"]
+
+                file_path.parent.mkdir(
                     parents=True,
                     exist_ok=True
                 )
 
-                Path(file_path).write_text(content)
+                file_path.write_text(content)
 
                 result = "File written successfully"
 
             elif function_name == "Bash":
-                command = arguments["command"]
+                command = tool_arguments["command"]
 
                 process = subprocess.run(
                     command,
