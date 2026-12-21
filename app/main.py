@@ -136,6 +136,7 @@ def get_skill_body(skill_info, arguments=""):
     return substitute_arguments(body, arguments)
 
 
+
 def load_skills(prompt, available_skills):
     tokens = prompt.split()
     invoked_skills = []
@@ -161,19 +162,23 @@ def load_skills(prompt, available_skills):
         "You have access to the following skills:\n"
     )
 
-    for name, skill_info in available_skills.items():
-        if name != skill_info["name"]:
+    seen_skills = set()
+
+    for skill_info in available_skills.values():
+        name = skill_info["name"]
+
+        if name in seen_skills:
             continue
 
+        seen_skills.add(name)
+
         system_content += (
-            f"\n- {skill_info['name']}: "
-            f"{skill_info['description']}"
+            f"\n- {name}: {skill_info['description']}"
         )
 
     system_content += (
-        "\n\nIf a skill matches the user's request, "
-        "call the Skill tool with its name "
-        "and follow the instructions it returns."
+        "\n\nWhen a skill is relevant, use the Skill tool "
+        "to load its instructions."
     )
 
     messages = [
@@ -198,23 +203,13 @@ def load_skills(prompt, available_skills):
             arguments
         )
 
-        skill_name = skill_info["name"]
-        skill_folder = skill_info["path"].parent.as_posix()
-
-        skill_message = (
-            f"Skill: {skill_name} "
-            f"(located at {skill_folder})\n"
-            "Paths in the instructions below are "
-            "relative to that folder.\n\n"
-            f"{skill_body}"
-        )
-
         messages.append({
             "role": "user",
-            "content": skill_message
+            "content": skill_body
         })
 
     return messages
+
 
 
 # -------------------------
