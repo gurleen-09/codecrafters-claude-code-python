@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from openai import OpenAI
-from lsp_client import LSPClient
+from .lsp_client import LSPClient
 
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
