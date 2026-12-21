@@ -42,6 +42,12 @@ def get_skill_metadata(skill_path):
         re.MULTILINE
     )
 
+    context_match = re.search(
+        r"^context:\s*(.*?)\s*$",
+        frontmatter,
+        re.MULTILINE
+    )
+
     name = (
         name_match.group(1)
         if name_match
@@ -54,7 +60,18 @@ def get_skill_metadata(skill_path):
         else ""
     )
 
-    return name, description
+    context = (
+        context_match.group(1).strip().lower()
+        if context_match
+        else ""
+    )
+
+    return {
+        "name": name,
+        "description": description,
+        "context": context,
+        "path": skill_path
+    }
 
 
 def substitute_arguments(body, arguments):
