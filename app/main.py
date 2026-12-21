@@ -115,20 +115,12 @@ def discover_skills():
     for skill_file in sorted(
         skills_directory.glob("*/SKILL.md")
     ):
-        metadata = get_skill_metadata(skill_file)
+        skill_info = get_skill_metadata(skill_file)
 
-        if not metadata:
+        if not skill_info:
             continue
 
-        name, description = metadata
-
-        skill_info = {
-            "name": name,
-            "description": description,
-            "path": skill_file
-        }
-
-        skills[name] = skill_info
+        skills[skill_info["name"]] = skill_info
         skills[skill_file.parent.name] = skill_info
 
     return skills
@@ -370,36 +362,7 @@ def create_tools(lsp_client=None):
         })
 
     return tools
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-p", required=True)
-    args = parser.parse_args()
-
-    if not API_KEY:
-        raise RuntimeError(
-            "OPENROUTER_API_KEY is not set."
-        )
-
-    client = OpenAI(
-        api_key=API_KEY,
-        base_url=BASE_URL
-    )
-
-    # Initialize LSP before the first model request.
-    lsp_client = LSPClient.from_environment()
-
-    available_skills = discover_skills()
-
-    messages = load_skills(
-        args.p,
-        available_skills
-    )
-
-    # Keep the same tool list throughout the agent run.
-    tools = create_tools(lsp_client)
-
+def run_agent(client, messages, tools, available_skills, lsp_client=None):
     while True:
         chat = client.chat.completions.create(
             model=MODEL,
@@ -408,9 +371,7 @@ def main():
         )
 
         if not chat.choices:
-            raise RuntimeError(
-                "No choices in response"
-            )
+            raise RuntimeError("No choices in response")
 
         message = chat.choices[0].message
 
@@ -419,8 +380,7 @@ def main():
         )
 
         if not message.tool_calls:
-            print(message.content or "")
-            break
+            return message.content or ""
 
         for tool_call in message.tool_calls:
             function_name = tool_call.function.name
@@ -440,9 +400,7 @@ def main():
                 if file_path.is_file():
                     result = file_path.read_text()
                 else:
-                    result = (
-                        f"Error: File not found: {file_path}"
-                    )
+                    result = f"Error: File not found: {file_path}"
 
             elif function_name == "Write":
                 file_path = Path(
@@ -461,18 +419,14 @@ def main():
                 result = "File written successfully"
 
             elif function_name == "Bash":
-                command = tool_arguments["command"]
-
                 process = subprocess.run(
-                    command,
+                    tool_arguments["command"],
                     shell=True,
                     capture_output=True,
                     text=True
                 )
 
-                result = (
-                    process.stdout + process.stderr
-                )
+                result = process.stdout + process.stderr
 
                 if process.returncode != 0:
                     result += (
@@ -480,46 +434,61 @@ def main():
                         f"{process.returncode}"
                     )
 
+            elif function_name == "LSP":
+                result = "LSP is not implemented yet"
+
             elif function_name == "Skill":
                 skill_name = tool_arguments["name"]
-                skill_args = tool_arguments.get(
-                    "args",
-                    ""
-                )
+                skill_args = tool_arguments.get("args", "")
 
-                skill_info = available_skills.get(
-                    skill_name
-                )
+                skill_info = available_skills.get(skill_name)
 
                 if skill_info is None:
-                    result = (
-                        f"Error: Skill '{skill_name}' not found."
-                    )
+                    result = f"Error: Skill '{skill_name}' not found."
+
                 else:
                     skill_body = get_skill_body(
                         skill_info,
                         skill_args
                     )
 
-                    skill_folder = (
-                        skill_info["path"].parent.as_posix()
-                    )
+                    if skill_info.get("context") == "fork":
+                        # Separate context: only the skill body.
+                        subagent_messages = [
+                            {
+                                "role": "user",
+                                "content": skill_body
+                            }
+                        ]
 
-                    result = (
-                        f"Skill: {skill_info['name']} "
-                        f"(located at {skill_folder})\n"
-                        "Paths in the instructions below are "
-                        "relative to that folder.\n\n"
-                        f"{skill_body}"
-                    )
+                        subagent_answer = run_agent(
+                            client,
+                            subagent_messages,
+                            tools,
+                            available_skills,
+                            lsp_client
+                        )
 
-            elif function_name == "LSP":
-                result = "LSP is not implemented yet"
+                        result = (
+                            f"Skill {skill_name} ran in a separate "
+                            f"context and returned: {subagent_answer}"
+                        )
+
+                    else:
+                        skill_folder = (
+                            skill_info["path"].parent.as_posix()
+                        )
+
+                        result = (
+                            f"Skill: {skill_name} "
+                            f"(located at {skill_folder})\n"
+                            "Paths in the instructions below are "
+                            "relative to that folder.\n\n"
+                            f"{skill_body}"
+                        )
 
             else:
-                raise RuntimeError(
-                    f"Unknown tool: {function_name}"
-                )
+                result = f"Unknown tool: {function_name}"
 
             messages.append({
                 "role": "tool",
@@ -527,6 +496,42 @@ def main():
                 "content": result
             })
 
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-p", required=True)
+    args = parser.parse_args()
+
+    if not API_KEY:
+        raise RuntimeError("OPENROUTER_API_KEY is not set.")
+
+    client = OpenAI(
+        api_key=API_KEY,
+        base_url=BASE_URL
+    )
+
+    # Initialize LSP before the first model request.
+    lsp_client = LSPClient.from_environment()
+
+    available_skills = discover_skills()
+
+    messages = load_skills(
+        args.p,
+        available_skills
+    )
+
+    tools = create_tools(lsp_client)
+
+    answer = run_agent(
+        client,
+        messages,
+        tools,
+        available_skills,
+        lsp_client
+    )
+
+    print(answer)
+
 
 if __name__ == "__main__":
     main()
+
