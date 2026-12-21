@@ -345,35 +345,29 @@ def create_tools(lsp_client=None):
 opened_documents = set()
 
 
+
 def handle_lsp(tool_arguments, lsp_client):
     if lsp_client is None:
         return "LSP is not configured."
 
     operation = tool_arguments["operation"]
+    file_path = Path(tool_arguments["filePath"]).resolve()
 
-    if operation != "goToDefinition":
+    if operation not in ["goToDefinition", "findReferences"]:
         return f"Unsupported LSP operation: {operation}"
-
-    file_path = Path(
-        tool_arguments["filePath"]
-    ).resolve()
 
     uri = file_path.as_uri()
 
-    # Send didOpen only once for each document.
+    # Open the queried document if it hasn't been opened yet.
     if uri not in opened_documents:
-        language_id = (
-            lsp_client.extension_to_language.get(
-                file_path.suffix
-            )
+        language_id = lsp_client.extension_to_language.get(
+            file_path.suffix
         )
 
         if not language_id:
             return f"No language configuration for {file_path.suffix}"
 
-        document_text = file_path.read_text(
-            encoding="utf-8"
-        )
+        document_text = file_path.read_text(encoding="utf-8")
 
         lsp_client.notify(
             "textDocument/didOpen",
@@ -387,45 +381,109 @@ def handle_lsp(tool_arguments, lsp_client):
             }
         )
 
-        # Only mark the document open after notify succeeds.
         opened_documents.add(uri)
 
-    # Convert 1-based model positions to 0-based LSP positions.
+    # Convert 1-based input positions to 0-based LSP positions.
     line = tool_arguments["line"] - 1
     character = tool_arguments["character"] - 1
 
-    response = lsp_client.request(
-        "textDocument/definition",
-        {
-            "textDocument": {
-                "uri": uri
-            },
-            "position": {
-                "line": line,
-                "character": character
-            }
+    params = {
+        "textDocument": {
+            "uri": uri
+        },
+        "position": {
+            "line": line,
+            "character": character
         }
-    )
+    }
 
-    definition_uri = response["uri"]
-    start = response["range"]["start"]
+    if operation == "goToDefinition":
+        response = lsp_client.request(
+            "textDocument/definition",
+            params
+        )
 
-    definition_path = Path(
-        unquote(urlparse(definition_uri).path)
-    )
+        if not response:
+            return "No definition found."
 
-    relative_path = os.path.relpath(
-        definition_path,
-        Path.cwd()
-    )
+        definition_uri = response["uri"]
+        start = response["range"]["start"]
 
-    definition_line = start["line"] + 1
-    definition_character = start["character"] + 1
+        definition_path = Path(
+            unquote(urlparse(definition_uri).path)
+        )
 
-    return (
-        f"Defined in {relative_path}:"
-        f"{definition_line}:{definition_character}"
-    )
+        relative_path = os.path.relpath(
+            definition_path,
+            Path.cwd()
+        )
+
+        definition_line = start["line"] + 1
+        definition_character = start["character"] + 1
+
+        return (
+            f"Defined in {relative_path}:"
+            f"{definition_line}:{definition_character}"
+        )
+
+    elif operation == "findReferences":
+        params["context"] = {
+            "includeDeclaration": True
+        }
+
+        response = lsp_client.request(
+            "textDocument/references",
+            params
+        )
+
+        if not response:
+            return "No references found."
+
+        references_by_file = {}
+
+        for location in response:
+            reference_uri = location["uri"]
+            start = location["range"]["start"]
+
+            reference_path = Path(
+                unquote(urlparse(reference_uri).path)
+            )
+
+            relative_path = os.path.relpath(
+                reference_path,
+                Path.cwd()
+            )
+
+            reference_line = start["line"] + 1
+            reference_character = start["character"] + 1
+
+            if relative_path not in references_by_file:
+                references_by_file[relative_path] = []
+
+            references_by_file[relative_path].append(
+                (reference_line, reference_character)
+            )
+
+        total_references = len(response)
+        total_files = len(references_by_file)
+
+        result = (
+            f"Found {total_references} references "
+            f"across {total_files} files:\n\n"
+        )
+
+        for relative_path, locations in references_by_file.items():
+            result += f"{relative_path}:\n"
+
+            for reference_line, reference_character in locations:
+                result += (
+                    f"  Line {reference_line}:"
+                    f"{reference_character}\n"
+                )
+
+            result += "\n"
+
+        return result
 
 
 # -------------------------
