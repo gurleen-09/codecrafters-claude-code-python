@@ -4,6 +4,8 @@ import os
 import json
 import re
 import subprocess
+import sys
+from urllib.parse import urlparse, unquote
 from pathlib import Path
 
 from openai import OpenAI
@@ -20,6 +22,10 @@ MODEL = os.getenv(
     default="anthropic/claude-haiku-4.5"
 )
 
+
+# -------------------------
+# SKILLS
+# -------------------------
 
 def get_skill_metadata(skill_path):
     content = skill_path.read_text()
@@ -79,10 +85,8 @@ def substitute_arguments(body, arguments):
 
     def replace_index(match):
         index = int(match.group(1))
-
         if index < len(argument_list):
             return argument_list[index]
-
         return ""
 
     body = re.sub(
@@ -97,12 +101,7 @@ def substitute_arguments(body, arguments):
         body
     )
 
-    body = body.replace(
-        "$ARGUMENTS",
-        arguments
-    )
-
-    return body
+    return body.replace("$ARGUMENTS", arguments)
 
 
 def discover_skills():
@@ -127,27 +126,18 @@ def discover_skills():
 
 
 def get_skill_body(skill_info, arguments=""):
-    skill_path = skill_info["path"]
-
-    content = skill_path.read_text()
+    content = skill_info["path"].read_text()
     sections = content.split("---", 2)
 
     if len(sections) < 3:
         return ""
 
     body = sections[2].strip()
-
-    body = substitute_arguments(
-        body,
-        arguments
-    )
-
-    return body
+    return substitute_arguments(body, arguments)
 
 
 def load_skills(prompt, available_skills):
     tokens = prompt.split()
-
     invoked_skills = []
     index = 0
 
@@ -165,7 +155,6 @@ def load_skills(prompt, available_skills):
         invoked_skills.append(
             available_skills[skill_name]
         )
-
         index += 1
 
     system_content = (
@@ -199,7 +188,6 @@ def load_skills(prompt, available_skills):
             "role": "user",
             "content": prompt
         })
-
         return messages
 
     arguments = " ".join(tokens[index:])
@@ -211,9 +199,7 @@ def load_skills(prompt, available_skills):
         )
 
         skill_name = skill_info["name"]
-        skill_folder = (
-            skill_info["path"].parent.as_posix()
-        )
+        skill_folder = skill_info["path"].parent.as_posix()
 
         skill_message = (
             f"Skill: {skill_name} "
@@ -230,6 +216,10 @@ def load_skills(prompt, available_skills):
 
     return messages
 
+
+# -------------------------
+# TOOL DEFINITIONS
+# -------------------------
 
 def create_tools(lsp_client=None):
     tools = [
@@ -260,12 +250,10 @@ def create_tools(lsp_client=None):
                     "required": ["file_path", "content"],
                     "properties": {
                         "file_path": {
-                            "type": "string",
-                            "description": "The path of the file to write to"
+                            "type": "string"
                         },
                         "content": {
-                            "type": "string",
-                            "description": "The content to write to the file"
+                            "type": "string"
                         }
                     }
                 }
@@ -281,8 +269,7 @@ def create_tools(lsp_client=None):
                     "required": ["command"],
                     "properties": {
                         "command": {
-                            "type": "string",
-                            "description": "The command to execute"
+                            "type": "string"
                         }
                     }
                 }
@@ -298,12 +285,10 @@ def create_tools(lsp_client=None):
                     "required": ["name"],
                     "properties": {
                         "name": {
-                            "type": "string",
-                            "description": "The name of the skill to use"
+                            "type": "string"
                         },
                         "args": {
-                            "type": "string",
-                            "description": "Optional arguments for the skill"
+                            "type": "string"
                         }
                     }
                 }
@@ -311,7 +296,6 @@ def create_tools(lsp_client=None):
         }
     ]
 
-    # Add LSP only when the client is configured.
     if lsp_client is not None:
         tools.append({
             "type": "function",
@@ -339,16 +323,11 @@ def create_tools(lsp_client=None):
                         },
                         "line": {
                             "type": "integer",
-                            "minimum": 1,
-                            "description": "1-based line number of the symbol."
+                            "minimum": 1
                         },
                         "character": {
                             "type": "integer",
-                            "minimum": 1,
-                            "description": (
-                                "1-based character offset in UTF-16 "
-                                "code units."
-                            )
+                            "minimum": 1
                         }
                     },
                     "required": [
@@ -362,7 +341,109 @@ def create_tools(lsp_client=None):
         })
 
     return tools
-def run_agent(client, messages, tools, available_skills, lsp_client=None):
+
+
+# -------------------------
+# LSP GO TO DEFINITION
+# -------------------------
+
+opened_documents = set()
+
+
+def handle_lsp(tool_arguments, lsp_client):
+    if lsp_client is None:
+        return "LSP is not configured."
+
+    operation = tool_arguments["operation"]
+
+    if operation != "goToDefinition":
+        return f"Unsupported LSP operation: {operation}"
+
+    file_path = Path(
+        tool_arguments["filePath"]
+    ).resolve()
+
+    uri = file_path.as_uri()
+
+    # Send didOpen only once for each document.
+    if uri not in opened_documents:
+        language_id = (
+            lsp_client.extension_to_language.get(
+                file_path.suffix
+            )
+        )
+
+        if not language_id:
+            return f"No language configuration for {file_path.suffix}"
+
+        document_text = file_path.read_text(
+            encoding="utf-8"
+        )
+
+        lsp_client.notify(
+            "textDocument/didOpen",
+            {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": language_id,
+                    "version": 1,
+                    "text": document_text
+                }
+            }
+        )
+
+        # Only mark the document open after notify succeeds.
+        opened_documents.add(uri)
+
+    # Convert 1-based model positions to 0-based LSP positions.
+    line = tool_arguments["line"] - 1
+    character = tool_arguments["character"] - 1
+
+    response = lsp_client.request(
+        "textDocument/definition",
+        {
+            "textDocument": {
+                "uri": uri
+            },
+            "position": {
+                "line": line,
+                "character": character
+            }
+        }
+    )
+
+    definition_uri = response["uri"]
+    start = response["range"]["start"]
+
+    definition_path = Path(
+        unquote(urlparse(definition_uri).path)
+    )
+
+    relative_path = os.path.relpath(
+        definition_path,
+        Path.cwd()
+    )
+
+    definition_line = start["line"] + 1
+    definition_character = start["character"] + 1
+
+    return (
+        f"Defined in {relative_path}:"
+        f"{definition_line}:{definition_character}"
+    )
+
+
+# -------------------------
+# AGENT LOOP
+# -------------------------
+
+def run_agent(
+    client,
+    messages,
+    tools,
+    available_skills,
+    lsp_client=None
+):
     while True:
         chat = client.chat.completions.create(
             model=MODEL,
@@ -415,7 +496,6 @@ def run_agent(client, messages, tools, available_skills, lsp_client=None):
                 )
 
                 file_path.write_text(content)
-
                 result = "File written successfully"
 
             elif function_name == "Bash":
@@ -435,7 +515,10 @@ def run_agent(client, messages, tools, available_skills, lsp_client=None):
                     )
 
             elif function_name == "LSP":
-                result = "LSP is not implemented yet"
+                result = handle_lsp(
+                    tool_arguments,
+                    lsp_client
+                )
 
             elif function_name == "Skill":
                 skill_name = tool_arguments["name"]
@@ -453,7 +536,6 @@ def run_agent(client, messages, tools, available_skills, lsp_client=None):
                     )
 
                     if skill_info.get("context") == "fork":
-                        # Separate context: only the skill body.
                         subagent_messages = [
                             {
                                 "role": "user",
@@ -496,6 +578,11 @@ def run_agent(client, messages, tools, available_skills, lsp_client=None):
                 "content": result
             })
 
+
+# -------------------------
+# MAIN
+# -------------------------
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("-p", required=True)
@@ -509,8 +596,10 @@ def main():
         base_url=BASE_URL
     )
 
-    # Initialize LSP before the first model request.
     lsp_client = LSPClient.from_environment()
+
+    if lsp_client is not None:
+        print("LSP client connected", file=sys.stderr)
 
     available_skills = discover_skills()
 
@@ -534,4 +623,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
