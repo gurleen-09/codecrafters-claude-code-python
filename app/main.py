@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 
 from openai import OpenAI
+from lsp_client import LSPClient
+
 
 API_KEY = os.getenv("OPENROUTER_API_KEY")
 BASE_URL = os.getenv(
@@ -40,12 +42,6 @@ def get_skill_metadata(skill_path):
         re.MULTILINE
     )
 
-    context_match = re.search(
-        r"^context:\s*(.*?)\s*$",
-        frontmatter,
-        re.MULTILINE
-    )
-
     name = (
         name_match.group(1)
         if name_match
@@ -58,18 +54,7 @@ def get_skill_metadata(skill_path):
         else ""
     )
 
-    context = (
-        context_match.group(1).strip()
-        if context_match
-        else ""
-    )
-
-    return {
-        "name": name,
-        "description": description,
-        "context": context,
-        "path": skill_path
-    }
+    return name, description
 
 
 def substitute_arguments(body, arguments):
@@ -105,7 +90,6 @@ def substitute_arguments(body, arguments):
 
 def discover_skills():
     skills_directory = Path(".claude") / "skills"
-
     skills = {}
 
     if not skills_directory.exists():
@@ -114,14 +98,20 @@ def discover_skills():
     for skill_file in sorted(
         skills_directory.glob("*/SKILL.md")
     ):
-        skill_info = get_skill_metadata(skill_file)
+        metadata = get_skill_metadata(skill_file)
 
-        if not skill_info:
+        if not metadata:
             continue
 
-        skills[skill_info["name"]] = skill_info
+        name, description = metadata
 
-        # Also allow lookup by directory name.
+        skill_info = {
+            "name": name,
+            "description": description,
+            "path": skill_file
+        }
+
+        skills[name] = skill_info
         skills[skill_file.parent.name] = skill_info
 
     return skills
@@ -138,10 +128,12 @@ def get_skill_body(skill_info, arguments=""):
 
     body = sections[2].strip()
 
-    return substitute_arguments(
+    body = substitute_arguments(
         body,
         arguments
     )
+
+    return body
 
 
 def load_skills(prompt, available_skills):
@@ -150,7 +142,6 @@ def load_skills(prompt, available_skills):
     invoked_skills = []
     index = 0
 
-    # Handle manually invoked skills.
     while index < len(tokens):
         token = tokens[index]
 
@@ -172,15 +163,12 @@ def load_skills(prompt, available_skills):
         "You have access to the following skills:\n"
     )
 
-    # Avoid duplicate skills in the catalog.
-    unique_skills = {}
+    for name, skill_info in available_skills.items():
+        if name != skill_info["name"]:
+            continue
 
-    for skill_info in available_skills.values():
-        unique_skills[skill_info["name"]] = skill_info
-
-    for skill_name, skill_info in unique_skills.items():
         system_content += (
-            f"\n- {skill_name}: "
+            f"\n- {skill_info['name']}: "
             f"{skill_info['description']}"
         )
 
@@ -214,7 +202,6 @@ def load_skills(prompt, available_skills):
         )
 
         skill_name = skill_info["name"]
-
         skill_folder = (
             skill_info["path"].parent.as_posix()
         )
@@ -235,8 +222,8 @@ def load_skills(prompt, available_skills):
     return messages
 
 
-def create_tools():
-    return [
+def create_tools(lsp_client=None):
+    tools = [
         {
             "type": "function",
             "function": {
@@ -315,8 +302,87 @@ def create_tools():
         }
     ]
 
+    # Add LSP only when the client is configured.
+    if lsp_client is not None:
+        tools.append({
+            "type": "function",
+            "function": {
+                "name": "LSP",
+                "description": (
+                    "Returns the file, line, and character where "
+                    "a symbol is defined. Use goToDefinition to "
+                    "find a symbol's definition. line and character "
+                    "are 1-based."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "operation": {
+                            "type": "string",
+                            "enum": ["goToDefinition"]
+                        },
+                        "filePath": {
+                            "type": "string",
+                            "description": (
+                                "Absolute path, or a path relative "
+                                "to the agent's current working directory."
+                            )
+                        },
+                        "line": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": "1-based line number of the symbol."
+                        },
+                        "character": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "description": (
+                                "1-based character offset in UTF-16 "
+                                "code units."
+                            )
+                        }
+                    },
+                    "required": [
+                        "operation",
+                        "filePath",
+                        "line",
+                        "character"
+                    ]
+                }
+            }
+        })
 
-def run_agent(client, messages, tools, available_skills):
+    return tools
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-p", required=True)
+    args = parser.parse_args()
+
+    if not API_KEY:
+        raise RuntimeError(
+            "OPENROUTER_API_KEY is not set."
+        )
+
+    client = OpenAI(
+        api_key=API_KEY,
+        base_url=BASE_URL
+    )
+
+    # Initialize LSP before the first model request.
+    lsp_client = LSPClient.from_environment()
+
+    available_skills = discover_skills()
+
+    messages = load_skills(
+        args.p,
+        available_skills
+    )
+
+    # Keep the same tool list throughout the agent run.
+    tools = create_tools(lsp_client)
+
     while True:
         chat = client.chat.completions.create(
             model=MODEL,
@@ -336,7 +402,8 @@ def run_agent(client, messages, tools, available_skills):
         )
 
         if not message.tool_calls:
-            return message.content or ""
+            print(message.content or "")
+            break
 
         for tool_call in message.tool_calls:
             function_name = tool_call.function.name
@@ -398,7 +465,6 @@ def run_agent(client, messages, tools, available_skills):
 
             elif function_name == "Skill":
                 skill_name = tool_arguments["name"]
-
                 skill_args = tool_arguments.get(
                     "args",
                     ""
@@ -412,48 +478,26 @@ def run_agent(client, messages, tools, available_skills):
                     result = (
                         f"Error: Skill '{skill_name}' not found."
                     )
-
                 else:
                     skill_body = get_skill_body(
                         skill_info,
                         skill_args
                     )
 
-                    if skill_info["context"] == "fork":
-                        # Start a completely separate conversation.
-                        # Only the skill body is sent to the subagent.
-                        subagent_messages = [
-                            {
-                                "role": "user",
-                                "content": skill_body
-                            }
-                        ]
+                    skill_folder = (
+                        skill_info["path"].parent.as_posix()
+                    )
 
-                        subagent_answer = run_agent(
-                            client,
-                            subagent_messages,
-                            tools,
-                            available_skills
-                        )
+                    result = (
+                        f"Skill: {skill_info['name']} "
+                        f"(located at {skill_folder})\n"
+                        "Paths in the instructions below are "
+                        "relative to that folder.\n\n"
+                        f"{skill_body}"
+                    )
 
-                        result = (
-                            f"Skill {skill_name} ran in a "
-                            f"separate context and returned: "
-                            f"{subagent_answer}"
-                        )
-
-                    else:
-                        skill_folder = (
-                            skill_info["path"].parent.as_posix()
-                        )
-
-                        result = (
-                            f"Skill: {skill_name} "
-                            f"(located at {skill_folder})\n"
-                            "Paths in the instructions below are "
-                            "relative to that folder.\n\n"
-                            f"{skill_body}"
-                        )
+            elif function_name == "LSP":
+                result = "LSP is not implemented yet"
 
             else:
                 raise RuntimeError(
@@ -465,40 +509,6 @@ def run_agent(client, messages, tools, available_skills):
                 "tool_call_id": tool_call.id,
                 "content": result
             })
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("-p", required=True)
-    args = parser.parse_args()
-
-    if not API_KEY:
-        raise RuntimeError(
-            "OPENROUTER_API_KEY is not set."
-        )
-
-    client = OpenAI(
-        api_key=API_KEY,
-        base_url=BASE_URL
-    )
-
-    available_skills = discover_skills()
-
-    messages = load_skills(
-        args.p,
-        available_skills
-    )
-
-    tools = create_tools()
-
-    answer = run_agent(
-        client,
-        messages,
-        tools,
-        available_skills
-    )
-
-    print(answer)
 
 
 if __name__ == "__main__":
