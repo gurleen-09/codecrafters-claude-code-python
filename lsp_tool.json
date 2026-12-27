@@ -4,8 +4,13 @@
     "function": {
         "name": "LSP",
         "description": (
-            "Use goToDefinition to find where a symbol is defined, "
-            "or findReferences to find all locations where it is used."
+            "Use this tool for language server operations. "
+            "When the user asks where a symbol is used, asks for its callers, "
+            "or asks to find references, you MUST call this tool with "
+            "operation='findReferences'. "
+            "When the user asks where a symbol is defined, call it with "
+            "operation='goToDefinition'. "
+            "Do not use goToDefinition when findReferences is requested."
         ),
         "parameters": {
             "type": "object",
@@ -13,7 +18,10 @@
                 "operation": {
                     "type": "string",
                     "enum": ["goToDefinition", "findReferences"],
-                    "description": "Find a symbol's definition or all its references."
+                    "description": (
+                        "Choose findReferences to find all usages and callers of a symbol. "
+                        "Choose goToDefinition only to locate its definition."
+                    )
                 },
                 "filePath": {
                     "type": "string",

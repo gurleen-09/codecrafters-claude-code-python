@@ -137,7 +137,7 @@ def get_skill_body(skill_info, arguments=""):
 
 
 
-def load_skills(prompt, available_skills):
+def (prompt, available_skills):
     tokens = prompt.split()
     invoked_skills = []
     index = 0
