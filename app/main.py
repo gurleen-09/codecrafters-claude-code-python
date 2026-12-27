@@ -350,9 +350,51 @@ def create_tools(lsp_client=None, force_references=False):
 # LSP GO TO DEFINITION
 # -------------------------
 
-opened_documents = set()
+document_versions = {}
 
+def sync_document(lsp_client, file_path, content):
+    path = Path(file_path).resolve()
+    uri = path.as_uri()
 
+    language_id = lsp_client.extension_to_language.get(path.suffix)
+
+    if language_id is None:
+        return
+
+    if uri not in document_versions:
+        lsp_client.notify(
+            "textDocument/didOpen",
+            {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": language_id,
+                    "version": 1,
+                    "text": content
+                }
+            }
+        )
+
+        # Record only after successful notification
+        document_versions[uri] = 1
+
+    else:
+        new_version = document_versions[uri] + 1
+
+        lsp_client.notify(
+            "textDocument/didChange",
+            {
+                "textDocument": {
+                    "uri": uri,
+                    "version": new_version
+                },
+                "contentChanges": [
+                    {"text": content}
+                ]
+            }
+        )
+
+        # Advance only after successful notification
+        document_versions[uri] = new_version
 
 def handle_lsp(tool_arguments, lsp_client):
     if lsp_client is None:
@@ -557,6 +599,8 @@ def run_agent(
                 )
 
                 file_path.write_text(content)
+                if lsp_client is not None:
+                    sync_document(lsp_client, file_path, content)
                 result = "File written successfully"
 
             elif function_name == "Bash":
