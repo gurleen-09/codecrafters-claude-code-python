@@ -409,7 +409,7 @@ def handle_lsp(tool_arguments, lsp_client):
     uri = file_path.as_uri()
 
     # Open the queried document if it hasn't been opened yet.
-    if uri not in opened_documents:
+    if uri not in document_versions:
         language_id = lsp_client.extension_to_language.get(
             file_path.suffix
         )
@@ -431,7 +431,7 @@ def handle_lsp(tool_arguments, lsp_client):
             }
         )
 
-        opened_documents.add(uri)
+        
 
     # Convert 1-based input positions to 0-based LSP positions.
     line = tool_arguments["line"] - 1
