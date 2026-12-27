@@ -409,29 +409,9 @@ def handle_lsp(tool_arguments, lsp_client):
     uri = file_path.as_uri()
 
     # Open the queried document if it hasn't been opened yet.
-    if uri not in document_versions:
-        language_id = lsp_client.extension_to_language.get(
-            file_path.suffix
-        )
-
-        if not language_id:
-            return f"No language configuration for {file_path.suffix}"
-
-        document_text = file_path.read_text(encoding="utf-8")
-
-        lsp_client.notify(
-            "textDocument/didOpen",
-            {
-                "textDocument": {
-                    "uri": uri,
-                    "languageId": language_id,
-                    "version": 1,
-                    "text": document_text
-                }
-            }
-        )
-
-        
+   if uri not in document_versions:
+       document_text = file_path.read_text(encoding="utf-8")
+       sync_document(lsp_client, file_path, document_text)
 
     # Convert 1-based input positions to 0-based LSP positions.
     line = tool_arguments["line"] - 1
