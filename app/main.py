@@ -137,7 +137,7 @@ def get_skill_body(skill_info, arguments=""):
 
 
 
-def (prompt, available_skills):
+def load_skills(prompt, available_skills):
     tokens = prompt.split()
     invoked_skills = []
     index = 0
@@ -216,7 +216,7 @@ def (prompt, available_skills):
 # TOOL DEFINITIONS
 # -------------------------
 
-def create_tools(lsp_client=None):
+def create_tools(lsp_client=None, force_references=False):
     tools = [
         {
             "type": "function",
@@ -307,7 +307,15 @@ def create_tools(lsp_client=None):
                     "properties": {
                         "operation": {
                             "type": "string",
-                            "enum": ["goToDefinition"]
+                            "enum": (
+                                ["findReferences"]
+                                if force_references
+                                else ["goToDefinition", "findReferences"]
+                            ),
+                            "description": (
+                                "Use findReferences to find all usages and callers of a symbol. "
+                                "Use goToDefinition only when asked to locate its definition."
+                            )
                         },
                         "filePath": {
                             "type": "string",
@@ -661,7 +669,15 @@ def main():
         available_skills
     )
 
-    tools = create_tools(lsp_client)
+    force_references = (
+        "findreferences" in args.p.lower()
+        or "find references" in args.p.lower()
+    )
+
+    tools = create_tools(
+        lsp_client,
+        force_references=force_references
+    )
 
     answer = run_agent(
         client,
