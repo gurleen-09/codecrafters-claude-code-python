@@ -519,6 +519,109 @@ def handle_lsp(tool_arguments, lsp_client):
 # -------------------------
 # AGENT LOOP
 # -------------------------
+def get_diagnostic_key(diagnostic):
+    start = diagnostic.get("range", {}).get("start", {})
+
+    end = diagnostic.get("range", {}).get("end", {})
+
+    return (
+        diagnostic.get("message", ""),
+        diagnostic.get("severity"),
+        start.get("line"),
+        start.get("character"),
+        end.get("line"),
+        end.get("character")
+    )
+
+
+def collect_new_diagnostics(
+    lsp_client,
+    notification_cursor,
+    previous_diagnostics,
+    timeout_ms=0
+):
+    response = lsp_client.notifications(
+        after=notification_cursor,
+        timeout_ms=timeout_ms
+    )
+
+    notification_cursor = response.get(
+        "cursor",
+        notification_cursor
+    )
+
+    new_reports = {}
+
+    for notification in response.get("notifications", []):
+        if notification.get("method") != "textDocument/publishDiagnostics":
+            continue
+
+        params = notification.get("params", {})
+        uri = params.get("uri")
+
+        if not uri:
+            continue
+
+        version = params.get("version")
+
+        # Ignore reports for older document versions.
+        if (
+            version is not None
+            and version != document_versions.get(uri)
+        ):
+            continue
+
+        diagnostics = params.get("diagnostics", [])
+
+        # Convert URI to a relative file path.
+        file_path = Path(unquote(urlparse(uri).path)) 
+        relative_path = os.path.relpath(file_path, Path.cwd())
+
+        old_keys = previous_diagnostics.get(uri, set())
+
+        current_keys = {
+            get_diagnostic_key(diagnostic)
+            for diagnostic in diagnostics
+        }
+
+        # Only report issues that were not reported previously.
+        for diagnostic in diagnostics:
+            if get_diagnostic_key(diagnostic) in old_keys:
+                continue
+
+            start = diagnostic.get("range", {}).get("start", {})
+            line = start.get("line", 0) + 1
+            character = start.get("character", 0) + 1
+
+            new_reports.setdefault(relative_path, []).append(
+                f"  [Line {line}:{character}] "
+                f"{diagnostic.get('message', '')}"
+            )
+
+        # Replace the previous report, including when empty.
+        previous_diagnostics[uri] = current_keys
+
+    return notification_cursor, new_reports
+
+
+def format_diagnostics(new_reports):
+    if not new_reports:
+        return ""
+
+    output = [
+        "<new-diagnostics>",
+        "The following new diagnostic issues were detected:",
+        ""
+    ]
+
+    for file_path, issues in new_reports.items():
+        output.append(f"{file_path}:")
+        output.extend(issues)
+        output.append("")
+
+    output.append("</new-diagnostics>")
+
+    return "\n".join(output)
 
 def run_agent(
     client,
@@ -527,7 +630,30 @@ def run_agent(
     available_skills,
     lsp_client=None
 ):
+    notification_cursor = 0
+    previous_diagnostics = {}
+
     while True:
+
+        if lsp_client is not None:
+            notification_cursor, new_reports = collect_new_diagnostics(
+                lsp_client,
+                notification_cursor,
+                previous_diagnostics,
+                timeout_ms=0
+            )
+
+            diagnostic_feedback = format_diagnostics(new_reports)
+
+            if diagnostic_feedback:
+                # Attach feedback to the latest tool result.
+                for previous_message in reversed(messages):
+                    if previous_message.get("role") == "tool":
+                        previous_message["content"] += (
+                            "\n\n" + diagnostic_feedback
+                        )
+                        break
+
         chat = client.chat.completions.create(
             model=MODEL,
             messages=messages,
@@ -554,9 +680,7 @@ def run_agent(
             )
 
             if function_name == "Read":
-                file_path = Path(
-                    tool_arguments["file_path"]
-                )
+                file_path = Path(tool_arguments["file_path"])
 
                 if file_path.is_dir():
                     file_path = file_path / "SKILL.md"
@@ -567,10 +691,7 @@ def run_agent(
                     result = f"Error: File not found: {file_path}"
 
             elif function_name == "Write":
-                file_path = Path(
-                    tool_arguments["file_path"]
-                )
-
+                file_path = Path(tool_arguments["file_path"])
                 content = tool_arguments["content"]
 
                 file_path.parent.mkdir(
@@ -579,8 +700,10 @@ def run_agent(
                 )
 
                 file_path.write_text(content)
+
                 if lsp_client is not None:
                     sync_document(lsp_client, file_path, content)
+
                 result = "File written successfully"
 
             elif function_name == "Bash":
@@ -608,7 +731,6 @@ def run_agent(
             elif function_name == "Skill":
                 skill_name = tool_arguments["name"]
                 skill_args = tool_arguments.get("args", "")
-
                 skill_info = available_skills.get(skill_name)
 
                 if skill_info is None:
@@ -662,6 +784,20 @@ def run_agent(
                 "tool_call_id": tool_call.id,
                 "content": result
             })
+            if lsp_client is not None:
+                notification_cursor, new_reports = collect_new_diagnostics(
+                    lsp_client,
+                    notification_cursor,
+                    previous_diagnostics,
+                    timeout_ms=1000
+                )
+ 
+                diagnostic_feedback = format_diagnostics(new_reports)
+
+                if diagnostic_feedback:
+                    messages[-1]["content"] += (
+                        "\n\n" + diagnostic_feedback
+                    )
 
 
 # -------------------------
