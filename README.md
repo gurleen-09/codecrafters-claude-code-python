@@ -1,37 +1,42 @@
 [![progress-banner](https://backend.codecrafters.io/progress/claude-code/07e8be23-ef6c-4f4f-b4d1-0032c1bb8d42)](https://app.codecrafters.io/users/gurleen-09?r=2qF)
 
-This is a starting point for Python solutions to the
-["Build Your own Claude Code" Challenge](https://codecrafters.io/challenges/claude-code).
+# Claude Code CLI – Python Implementation
 
-Claude Code is an AI coding assistant that uses Large Language Models (LLMs) to
-understand code and perform actions through tool calls. In this challenge,
-you'll build your own Claude Code from scratch by implementing an LLM-powered
-coding assistant.
+A Python-based implementation of an AI-powered coding assistant inspired by Claude Code. This project explores AI agents, tool execution, context management, and language server integration.
 
-Along the way you'll learn about HTTP RESTful APIs, OpenAI-compatible tool
-calling, agent loop, and how to integrate multiple tools into an AI assistant.
+## 🚀 Features
 
-**Note**: If you're viewing this repo on GitHub, head over to
-[codecrafters.io](https://codecrafters.io) to try the challenge.
+- **AI Agent Loop:** Handles model responses and executes tool calls.
+- **File Operations:** Read and write project files.
+- **Bash Execution:** Execute terminal commands through the agent.
+- **Custom Skills:** Supports reusable skills and slash commands.
+- **Forked Subagents:** Run skills in separate execution contexts.
+- **LSP Integration:** Navigate code using Go to Definition and Find References.
+- **Diagnostic Feedback:** Collect asynchronous language-server diagnostics and provide feedback to the AI model.
+- **OpenRouter Integration:** Connect to LLMs through the OpenAI-compatible API.
 
-# Passing the first stage
+## 🛠️ Tech Stack
 
-The entry point for your `claude-code` implementation is in `app/main.py`. Study
-and uncomment the relevant code, and submit to pass the first stage:
+- Python
+- OpenAI Python SDK
+- OpenRouter API
+- Language Server Protocol (LSP)
+- JSON / JSON-RPC
+- Shell scripting
 
-```sh
-codecrafters submit
-```
+## ⚙️ Configuration
 
-# Stage 2 & beyond
+Set the following environment variables:
 
-Note: This section is for stages 2 and beyond.
+- `OPENROUTER_API_KEY` – Your OpenRouter API key.
+- `OPENROUTER_BASE_URL` – OpenRouter API endpoint.
+- `OPENROUTER_MODEL` – Model to use.
 
-1. Ensure you have `uv` installed locally.
-2. Run `./your_program.sh` to run your program, which is implemented in
-   `app/main.py`.
-3. Local runs need your own [OpenRouter API key](https://openrouter.ai/keys) in
-   the `OPENROUTER_API_KEY` environment variable. CodeCrafters sets this when
-   you submit, so you don't need a key to pass stages.
-4. Run `codecrafters submit` to submit your solution to CodeCrafters. Test
-   output will be streamed to your terminal.
+Keep API keys private. Never commit your `.env` file or credentials.
+
+## ▶️ Running the Project
+
+Run the program using the provided launcher:
+
+```bash
+./your_program.sh -p "Your coding task here"
